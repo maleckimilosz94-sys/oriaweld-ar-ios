@@ -1,0 +1,85 @@
+name: OriaweldAR
+# Oriaweld AR – projekt Xcode generowany przez XcodeGen (xcodegen generate --spec project.yml).
+# Cele:
+#   OriaweldLogika   – statyczna biblioteka czystej logiki (wyrównanie 2P, maszyna stanów gestów, części),
+#                      bez UIKit/ARKit → testowana na symulatorze i na Linuksie (Package.swift, "swift test")
+#   OriaweldAR       – aplikacja iPhone (SwiftUI + ARKit + RealityKit + Vision), linkuje OriaweldLogika statycznie
+#                      (brak osadzonych frameworków → prosty, niepodpisany .ipa do Sideloadly)
+#   OriaweldARTests  – testy jednostkowe XCTest logiki (bez aplikacji-hosta, szybkie)
+options:
+  bundleIdPrefix: com.oriaweld
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
+    TARGETED_DEVICE_FAMILY: "1"          # tylko iPhone
+    DEVELOPMENT_TEAM: ""                 # uzupełnij Team ID po wykupieniu Apple Developer (lub zostaw puste dla Sideloadly/AltStore)
+targets:
+  OriaweldLogika:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: OriaweldLogika
+    settings:
+      base:
+        PRODUCT_NAME: OriaweldLogika
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+
+  OriaweldAR:
+    type: application
+    platform: iOS
+    sources:
+      - path: OriaweldAR
+        excludes:
+          - "Resources/Modele/*"
+          - "Info.plist"
+      - path: OriaweldAR/Resources/Modele
+        type: folder                     # kopiowane jako katalog "Modele" w pakiecie aplikacji
+        buildPhase: resources
+    dependencies:
+      - target: OriaweldLogika
+        link: true
+        embed: false                     # biblioteka statyczna – nic nie jest osadzane w .app
+    info:
+      path: OriaweldAR/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.oriaweld.ar
+        PRODUCT_NAME: OriaweldAR
+        INFOPLIST_FILE: OriaweldAR/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: YES
+
+  OriaweldARTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: OriaweldARTests
+    dependencies:
+      - target: OriaweldLogika
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.oriaweld.ar.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+
+schemes:
+  OriaweldAR:                            # budowa aplikacji (.ipa)
+    build:
+      targets:
+        OriaweldAR: all
+  OriaweldLogikaTesty:                   # testy jednostkowe (symulator iPhone) – nie buduje aplikacji AR
+    build:
+      targets:
+        OriaweldLogika: all
+        OriaweldARTests: [test]
+    test:
+      config: Debug
+      targets:
+        - OriaweldARTests

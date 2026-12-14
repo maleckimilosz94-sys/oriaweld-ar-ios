@@ -1,0 +1,10 @@
+.build/
+build_dd/
+build_test/
+*.xcodeproj/
+Payload/
+*.ipa
+xcode*.log
+swiftpm-test.log
+WYNIK_TESTOW_LINUX.txt
+OriaweldAR/Resources/Modele/demo_*.usdz

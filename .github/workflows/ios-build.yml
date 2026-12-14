@@ -1,0 +1,141 @@
+# Oriaweld AR – testy + budowanie aplikacji iOS w chmurze GitHub (bez własnego Maca).
+# Kolejność: 1) testy jednostkowe logiki (SwiftPM na macOS + XCTest na symulatorze iPhone),
+#            2) build iphoneos Release BEZ podpisu, 3) pakowanie OriaweldAR.ipa (Payload/OriaweldAR.app).
+# Wynik: artefakt "OriaweldAR-ipa" → plik OriaweldAR.ipa do przeciągnięcia wprost do Sideloadly na Windowsie
+# (Sideloadly podpisuje go Twoim Apple ID). Po wykupieniu Apple Developer – opcjonalnie TestFlight (sekcja na końcu).
+name: iOS build (Oriaweld AR)
+
+on:
+  workflow_dispatch:            # ręcznie: zakładka Actions → "Run workflow"
+  push:
+    branches: [ main ]
+    paths:
+      - "OriaweldAR/**"
+      - "OriaweldLogika/**"
+      - "OriaweldARTests/**"
+      - "Package.swift"
+      - "project.yml"
+      - ".github/workflows/ios-build.yml"
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40         # zabezpieczenie: minuty macOS są ~10x droższe niż Linux w repo prywatnym
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wybór Xcode (najnowszy 16.x z obrazu macos-15)
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XC" ]; then sudo xcode-select -s "$XC/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Testy logiki – SwiftPM (szybkie, bez symulatora)
+        run: swift test 2>&1 | tee swiftpm-test.log
+
+      - name: Instalacja XcodeGen
+        run: brew install xcodegen
+
+      - name: Generowanie projektu Xcode z project.yml
+        run: xcodegen generate --spec project.yml
+
+      - name: Testy jednostkowe XCTest (symulator iPhone) – przed pakowaniem .ipa
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          kl = sorted([k for k in d if ".iOS-" in k], key=lambda k: [int(x) for x in k.split(".iOS-")[1].split("-")], reverse=True)
+          print(next(x["udid"] for k in kl for x in d[k] if x["name"].startswith("iPhone")))')
+          echo "Symulator: $UDID"
+          xcodebuild test \
+            -project OriaweldAR.xcodeproj \
+            -scheme OriaweldLogikaTesty \
+            -destination "id=$UDID" \
+            -derivedDataPath build_test \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee xcodetest.log | grep -E "Test Case|error:|Executed|TEST (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" xcodetest.log
+
+      - name: Budowanie (iphoneos, Release, bez podpisu)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project OriaweldAR.xcodeproj \
+            -scheme OriaweldAR \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build_dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | grep -E "error:|warning:|BUILD" || true
+          grep -q "BUILD SUCCEEDED" xcodebuild.log
+
+      - name: Pakowanie OriaweldAR.ipa (Payload/OriaweldAR.app) + kontrola struktury
+        run: |
+          set -e
+          APP=build_dd/Build/Products/Release-iphoneos/OriaweldAR.app
+          test -d "$APP"
+          test -f "$APP/OriaweldAR"
+          test -f "$APP/Info.plist"
+          ls "$APP/Modele"/*.usdz
+          rm -rf Payload OriaweldAR.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry OriaweldAR.ipa Payload
+          unzip -l OriaweldAR.ipa | grep -q " Payload/OriaweldAR.app/OriaweldAR$"
+          unzip -l OriaweldAR.ipa | grep -q " Payload/OriaweldAR.app/Info.plist$"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          lipo -info "$APP/OriaweldAR"
+          ls -la OriaweldAR.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OriaweldAR-ipa
+          path: OriaweldAR.ipa
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logi-build-i-testow
+          path: |
+            swiftpm-test.log
+            xcodetest.log
+            xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # --- OPCJONALNIE po wykupieniu Apple Developer Program: podpis + TestFlight ---
+  # Wymagane sekrety repozytorium: APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID,
+  # APP_STORE_CONNECT_KEY_P8 (treść klucza .p8), APPLE_TEAM_ID. Odkomentuj, gdy będą gotowe.
+  # testflight:
+  #   needs: build
+  #   runs-on: macos-15
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - run: brew install xcodegen && xcodegen generate --spec project.yml
+  #     - name: Archiwum + eksport + wysyłka (automatyczne podpisywanie przez klucz API)
+  #       env:
+  #         KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+  #         ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+  #         TEAM: ${{ secrets.APPLE_TEAM_ID }}
+  #       run: |
+  #         mkdir -p ~/.appstoreconnect/private_keys
+  #         echo "${{ secrets.APP_STORE_CONNECT_KEY_P8 }}" > ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8
+  #         xcodebuild -project OriaweldAR.xcodeproj -scheme OriaweldAR -configuration Release \
+  #           -destination 'generic/platform=iOS' -archivePath OriaweldAR.xcarchive \
+  #           DEVELOPMENT_TEAM=$TEAM -allowProvisioningUpdates \
+  #           -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8 \
+  #           -authenticationKeyID $KEY_ID -authenticationKeyIssuerID $ISSUER archive
+  #         printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>destination</key><string>upload</string><key>teamID</key><string>%s</string></dict></plist>' "$TEAM" > ExportOptions.plist
+  #         xcodebuild -exportArchive -archivePath OriaweldAR.xcarchive -exportOptionsPlist ExportOptions.plist \
+  #           -exportPath export -allowProvisioningUpdates \
+  #           -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8 \
+  #           -authenticationKeyID $KEY_ID -authenticationKeyIssuerID $ISSUER
